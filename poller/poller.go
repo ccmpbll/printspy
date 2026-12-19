@@ -94,8 +94,11 @@ func (pp *polledPrinter) errorAlert(prev models.PrinterState, status *models.Pri
 	case models.StateOffline:
 		return false
 	case models.StateError:
+		// An Attention streak still inside its delay sent nothing, so the
+		// Error it turns into is news.
+		sent := pp.attentionSent
 		pp.attentionSince, pp.attentionSent = time.Time{}, false
-		return prev != models.StateError && prev != models.StateAttention
+		return prev != models.StateError && !(prev == models.StateAttention && sent)
 	case models.StateAttention:
 		if prev != models.StateAttention || pp.attentionSince.IsZero() {
 			// New streak; coming from Error it was already alerted.
