@@ -73,17 +73,23 @@ type polledPrinter struct {
 	attentionSent  bool
 }
 
-// attentionGrace is how long Attention must last before it alerts: the
-// Core One reports ATTENTION for a moment while it boots and takes a file
-// from upload-and-print, which is not worth a notification.
-const attentionGrace = 30 * time.Second
+// defaultAttentionDelay is how long Attention must last before it alerts
+// unless notify_attention_delay_seconds says otherwise: the Core One
+// reports ATTENTION for a moment while it boots and takes a file from
+// upload-and-print, which is not worth a notification.
+const defaultAttentionDelay = 30 * time.Second
+
+// attentionDelay reads notify_attention_delay_seconds (0 = alert at once).
+func (p *Poller) attentionDelay() time.Duration {
+	return time.Duration(p.notifySettingPercent("notify_attention_delay_seconds", defaultAttentionDelay.Seconds()) * float64(time.Second))
+}
 
 // errorAlert says whether this tick should send the Error/Attention alert.
 // prev is the last answering state before it (see advance). Error alerts at
-// once; Attention only once it has lasted attentionGrace (so on a later
-// tick than the one that saw it start), once per streak. Offline ticks leave a streak running.
+// once; Attention only once it has lasted delay (with delay > 0, on a
+// later tick than the one that saw it start), once per streak. Offline ticks leave a streak running.
 // Caller holds Poller.mu.
-func (pp *polledPrinter) errorAlert(prev models.PrinterState, status *models.PrinterStatus, now time.Time) bool {
+func (pp *polledPrinter) errorAlert(prev models.PrinterState, status *models.PrinterStatus, now time.Time, delay time.Duration) bool {
 	switch status.State {
 	case models.StateOffline:
 		return false
@@ -96,7 +102,7 @@ func (pp *polledPrinter) errorAlert(prev models.PrinterState, status *models.Pri
 			pp.attentionSince = now
 			pp.attentionSent = prev == models.StateError
 		}
-		if pp.attentionSent || now.Sub(pp.attentionSince) < attentionGrace {
+		if pp.attentionSent || now.Sub(pp.attentionSince) < delay {
 			return false
 		}
 		pp.attentionSent = true
@@ -1236,6 +1242,7 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 		slog.Debug("poll: plug state", "printer", id, "plug", ps.ID, "on", ps.On, "source", ps.Source)
 	}
 
+	delay := p.attentionDelay()
 	p.mu.Lock()
 	// A poll that outlived its printer (removed, or replaced by an edit)
 	// must not resurrect a cache entry nothing will ever update.
@@ -1254,7 +1261,7 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 	if offlineFor > maxOfflineGap {
 		errPrev = models.StateOffline
 	}
-	sendErr := pp.errorAlert(errPrev, status, now)
+	sendErr := pp.errorAlert(errPrev, status, now, delay)
 	resuming := !pp.settled
 	// Printing/paused without job data says nothing yet; any other
 	// answering tick does.
