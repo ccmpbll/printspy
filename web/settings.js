@@ -457,7 +457,7 @@ function notifyPanel(t) {
                 <div class="fld"><label>Image</label><div class="seg">${imgBtn('', 'Default')}${imgBtn('camera', 'Camera')}${imgBtn('thumbnail', 'Thumbnail')}${imgBtn('none', 'None')}</div>
                     <small>Default is ${meta.imgDef === 'camera' ? 'the camera, falling back to the plate thumbnail' : 'the plate thumbnail'}.</small></div>
             </div>
-            ${t === 'error' ? `<div class="fld"><label>Attention delay</label><span class="inp has-unit tiny"><input type="number" min="0" max="3600" value="${esc(st.delay)}" oninput="notifySet('error','delay',this.value)" aria-label="Attention delay seconds"><span class="unit">s</span></span>
+            ${t === 'error' ? `<div class="fld"><label>Attention delay</label><span class="inp has-unit tiny"><input type="number" min="0" max="3600" step="1" value="${esc(st.delay)}" oninput="notifySet('error','delay',this.value)" aria-label="Attention delay seconds"><span class="unit">s</span></span>
                 <small>Alert on Attention only after it lasts this long, so short prompts while the printer boots or takes a file stay quiet. 0 alerts at once. Errors always alert at once.</small></div>` : ''}
             <div class="swrow flat"><span class="swtext"><b>High priority</b><small>Bypasses your phone's quiet hours / Do Not Disturb.</small></span><span class="sw ${st.high ? 'on' : ''}" role="switch" tabindex="0" aria-checked="${st.high}" onclick="notifySet('${t}','high',!NS['${t}'].high,true)"></span></div>
         </div>

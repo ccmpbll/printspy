@@ -24,6 +24,7 @@ func TestErrorAlert(t *testing.T) {
 		"held attention once":      {d30, []tk{{P, 0}, {A, 5 * s}, {A, 20 * s}, {A, 40 * s}, {A, 60 * s}}, []bool{false, false, false, true, false}},
 		"one long tick not enough": {d30, []tk{{A, 0}}, []bool{false}},
 		"offline keeps streak":     {d30, []tk{{A, 0}, {O, 20 * s}, {A, 35 * s}}, []bool{false, false, true}},
+		"long offline restarts":    {d30, []tk{{A, 0}, {O, 2 * s}, {O, 40 * s}, {A, 45 * s}, {A, 60 * s}, {A, 80 * s}}, []bool{false, false, false, false, false, true}},
 		"error immediate":          {d30, []tk{{I, 0}, {E, 5 * s}, {E, 10 * s}}, []bool{false, true, false}},
 		"error then attention":     {d30, []tk{{E, 0}, {A, 5 * s}, {A, 60 * s}}, []bool{true, false, false}},
 		"attention then error":     {d30, []tk{{A, 0}, {E, 5 * s}}, []bool{false, true}},
@@ -38,8 +39,8 @@ func TestErrorAlert(t *testing.T) {
 		for i, k := range c.ticks {
 			st := &models.PrinterStatus{State: k.state}
 			now := base.Add(k.at)
-			prev, _ := pp.advance(st, now)
-			if got := pp.errorAlert(prev, st, now, c.delay); got != c.want[i] {
+			prev, offFor := pp.advance(st, now)
+			if got := pp.errorAlert(prev, st, now, offFor, c.delay); got != c.want[i] {
 				t.Errorf("%s: tick %d (%s) alert=%v, want %v", name, i, k.state, got, c.want[i])
 			}
 		}
