@@ -145,10 +145,12 @@ func TestPrintLatchAcrossInterruptions(t *testing.T) {
 		ticks                   []tick
 		rows, starts, cps, errs int
 	}{
+		// A single Attention tick is under attentionGrace, so these runout
+		// and dialog cases send no error alert (see TestErrorAlert).
 		{"plain print", []tick{pr(5), pr(20), pr(60), {state: I}}, 1, 1, 2, 0},
-		{"runout then cancel (item 1)", []tick{pr(20), {state: A, job: true, pct: 20}, {state: I}}, 1, 1, 1, 1},
+		{"runout then cancel (item 1)", []tick{pr(20), {state: A, job: true, pct: 20}, {state: I}}, 1, 1, 1, 0},
 		{"busy then cancel (item 1)", []tick{pr(20), {state: B, job: true, pct: 20}, {state: I}}, 1, 1, 1, 0},
-		{"runout cleared (items 2, 3)", []tick{pr(20), {state: A, job: true, pct: 20}, pr(21), pr(22)}, 0, 1, 1, 1},
+		{"runout cleared (items 2, 3)", []tick{pr(20), {state: A, job: true, pct: 20}, pr(21), pr(22)}, 0, 1, 1, 0},
 		{"busy cleared (items 2, 3)", []tick{pr(20), {state: B, job: true, pct: 20}, pr(21)}, 0, 1, 1, 0},
 		{"offline blip (item 4)", []tick{pr(20), {state: O}, pr(21)}, 0, 1, 1, 0},
 		{"offline then done (item 4)", []tick{pr(20), {state: O}, {state: I}}, 1, 1, 1, 0},
@@ -159,7 +161,7 @@ func TestPrintLatchAcrossInterruptions(t *testing.T) {
 		// Review findings: elapsed missing on a dialog tick is not a new print,
 		// a new file first seen busy still sends Print started, and an error
 		// after a long outage is a new error.
-		{"dialog tick without elapsed", []tick{pr(60), {state: A, job: true, pct: 60, noElapsed: true}, pr(61)}, 0, 1, 2, 1},
+		{"dialog tick without elapsed", []tick{pr(60), {state: A, job: true, pct: 60, noElapsed: true}, pr(61)}, 0, 1, 2, 0},
 		{"printing tick without elapsed", []tick{pr(60), {state: P, job: true, pct: 61, noElapsed: true}, pr(62)}, 0, 1, 2, 0},
 		{"busy with job before start", []tick{{state: B, job: true}, pr(1)}, 0, 1, 0, 0},
 		{"new file first seen busy", []tick{pr(60), {state: O}, {state: B, job: true, pct: 1, file: "b.gcode"}, {state: P, job: true, pct: 2, file: "b.gcode"}}, 0, 2, 2, 0},
@@ -173,7 +175,7 @@ func TestPrintLatchAcrossInterruptions(t *testing.T) {
 		{"printing tick without job before start", []tick{{state: P}, pr(5)}, 0, 1, 0, 0},
 		{"first seen paused then resumed", []tick{{state: models.StatePaused, job: true, pct: 1}, pr(2)}, 0, 1, 0, 0},
 		{"first seen paused then cancelled", []tick{{state: models.StatePaused, job: true, pct: 5}, {state: I}}, 1, 0, 0, 0},
-		{"new file under dialog then cancelled", []tick{pr(60), {state: O}, {state: A, job: true, pct: 1, file: "b.gcode"}, {state: I}}, 0, 1, 2, 1},
+		{"new file under dialog then cancelled", []tick{pr(60), {state: O}, {state: A, job: true, pct: 1, file: "b.gcode"}, {state: I}}, 0, 1, 2, 0},
 		{"same job id, elapsed reset", []tick{{state: P, job: true, pct: 60, id: 7}, {state: O}, {state: P, job: true, pct: 61, id: 7, elapsed: 5}}, 0, 1, 2, 0},
 		{"new job id, same file", []tick{{state: P, job: true, pct: 60, id: 7}, {state: O}, {state: P, job: true, pct: 70, id: 8}}, 0, 2, 4, 0},
 	}

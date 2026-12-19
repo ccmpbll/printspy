@@ -66,6 +66,45 @@ type polledPrinter struct {
 	// is when the current run of Offline ticks began (zero when answering).
 	lastOnline   models.PrinterState
 	offlineSince time.Time
+
+	// attentionSince is when the current Attention streak began (zero when
+	// none); attentionSent marks it alerted. See errorAlert.
+	attentionSince time.Time
+	attentionSent  bool
+}
+
+// attentionGrace is how long Attention must last before it alerts: the
+// Core One reports ATTENTION for a moment while it boots and takes a file
+// from upload-and-print, which is not worth a notification.
+const attentionGrace = 30 * time.Second
+
+// errorAlert says whether this tick should send the Error/Attention alert.
+// prev is the last answering state before it (see advance). Error alerts at
+// once; Attention only once it has lasted attentionGrace (so on a later
+// tick than the one that saw it start), once per streak. Offline ticks leave a streak running.
+// Caller holds Poller.mu.
+func (pp *polledPrinter) errorAlert(prev models.PrinterState, status *models.PrinterStatus, now time.Time) bool {
+	switch status.State {
+	case models.StateOffline:
+		return false
+	case models.StateError:
+		pp.attentionSince, pp.attentionSent = time.Time{}, false
+		return prev != models.StateError && prev != models.StateAttention
+	case models.StateAttention:
+		if prev != models.StateAttention || pp.attentionSince.IsZero() {
+			// New streak; coming from Error it was already alerted.
+			pp.attentionSince = now
+			pp.attentionSent = prev == models.StateError
+		}
+		if pp.attentionSent || now.Sub(pp.attentionSince) < attentionGrace {
+			return false
+		}
+		pp.attentionSent = true
+		return true
+	default:
+		pp.attentionSince, pp.attentionSent = time.Time{}, false
+		return false
+	}
 }
 
 // maxOfflineGap caps how long a printer can be unreachable mid-print and
@@ -1207,7 +1246,15 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 	}
 	prev := p.cache[id]
 	p.cache[id] = status
-	histPrevState, offlineFor := pp.advance(status, time.Now())
+	now := time.Now()
+	histPrevState, offlineFor := pp.advance(status, now)
+	// Last answering state, so error -> offline -> error is not a new error
+	// - unless the printer was gone long enough (power cycle) to make it one.
+	errPrev := histPrevState
+	if offlineFor > maxOfflineGap {
+		errPrev = models.StateOffline
+	}
+	sendErr := pp.errorAlert(errPrev, status, now)
 	resuming := !pp.settled
 	// Printing/paused without job data says nothing yet; any other
 	// answering tick does.
@@ -1272,13 +1319,9 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 		p.checkCheckpoints(ctx, id, status)
 		p.checkPrintStartNotify(ctx, id, announced, status)
 	}
-	// Last answering state, so error -> offline -> error is not a new error
-	// - unless the printer was gone long enough (power cycle) to make it one.
-	errPrev := histPrevState
-	if offlineFor > maxOfflineGap {
-		errPrev = prevState
+	if sendErr {
+		p.checkErrorNotify(ctx, id, status)
 	}
-	p.checkErrorNotify(ctx, id, errPrev, status)
 
 	p.broadcast(id, status)
 	p.publishMQTTState(ctx, id, prevState, status)
@@ -1629,15 +1672,10 @@ func FormatDuration(secs int) string {
 	return fmt.Sprintf("%dm", m)
 }
 
-// checkErrorNotify fires the Error/Attention notification on the
-// transition edge only - independent of trackPrintHistory's printing->done
+// checkErrorNotify sends the Error/Attention notification; poll decides
+// when (see polledPrinter.errorAlert) - independent of trackPrintHistory's printing->done
 // logic, since a thermal-runaway cutoff while idle should still notify.
-func (p *Poller) checkErrorNotify(ctx context.Context, id int64, prevState models.PrinterState, status *models.PrinterStatus) {
-	wasError := prevState == models.StateError || prevState == models.StateAttention
-	isError := status.State == models.StateError || status.State == models.StateAttention
-	if wasError || !isError {
-		return
-	}
+func (p *Poller) checkErrorNotify(ctx context.Context, id int64, status *models.PrinterStatus) {
 	if !p.notifySettingBool("notify_on_error") {
 		return
 	}
