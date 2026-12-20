@@ -404,6 +404,7 @@ async function notificationsTab() {
             high: s[`notify_${t}_high_priority`] === '1',
         };
     });
+    NS.error.delay = s.notify_attention_delay_seconds ?? '30';
     nOpen = new Set();
     return setCard('Pushover', 'Notifications are sent through your Pushover account.', `<div class="grid2">
             ${fld('Pushover user key', 'n-user-key', s.pushover_user_key || '', {ph: 'e.g. u1a2b3c4d5e6f7g8h9'})}
@@ -456,6 +457,8 @@ function notifyPanel(t) {
                 <div class="fld"><label>Image</label><div class="seg">${imgBtn('', 'Default')}${imgBtn('camera', 'Camera')}${imgBtn('thumbnail', 'Thumbnail')}${imgBtn('none', 'None')}</div>
                     <small>Default is ${meta.imgDef === 'camera' ? 'the camera, falling back to the plate thumbnail' : 'the plate thumbnail'}.</small></div>
             </div>
+            ${t === 'error' ? `<div class="fld"><label>Attention delay</label><span class="inp has-unit tiny"><input type="number" min="0" max="3600" step="1" value="${esc(st.delay)}" oninput="notifySet('error','delay',this.value)" aria-label="Attention delay seconds"><span class="unit">s</span></span>
+                <small>Alert on Attention only after it lasts this long, so short prompts while the printer boots or takes a file stay quiet. 0 alerts at once. Errors always alert at once.</small></div>` : ''}
             <div class="swrow flat"><span class="swtext"><b>High priority</b><small>Bypasses your phone's quiet hours / Do Not Disturb.</small></span><span class="sw ${st.high ? 'on' : ''}" role="switch" tabindex="0" aria-checked="${st.high}" onclick="notifySet('${t}','high',!NS['${t}'].high,true)"></span></div>
         </div>
         <div class="ev-preview"><div class="ev-prev-label">Preview <small>(sample values)</small></div>${notifyPreview(t)}</div>
@@ -513,6 +516,7 @@ async function saveNotificationSettings(btn) {
         notify_checkpoint1_percent: NS.checkpoint1.pct || '5',
         notify_checkpoint2_enabled: NS.checkpoint2.on ? '1' : '0',
         notify_checkpoint2_percent: NS.checkpoint2.pct || '50',
+        notify_attention_delay_seconds: NS.error.delay === '' ? '30' : NS.error.delay,
     };
     NOTIFY_TYPES.forEach(t => {
         settings[`notify_${t}_title`] = NS[t].title;

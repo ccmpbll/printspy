@@ -2105,6 +2105,17 @@ func validateSetting(key, value string) (string, error) {
 			n = 99
 		}
 		return strconv.Itoa(n), nil
+	case "notify_attention_delay_seconds":
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return "", fmt.Errorf("%s must be a number", key)
+		}
+		if n < 0 {
+			n = 0
+		} else if n > 3600 {
+			n = 3600
+		}
+		return strconv.Itoa(n), nil
 	case "notify_start_sound", "notify_complete_sound", "notify_failed_sound", "notify_error_sound",
 		"notify_checkpoint1_sound", "notify_checkpoint2_sound":
 		if value != "" && !slices.Contains(notify.Sounds, value) {

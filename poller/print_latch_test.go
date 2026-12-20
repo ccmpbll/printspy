@@ -20,12 +20,13 @@ type tick struct {
 	pct       float64
 	file      string // default "a.gcode"
 	jobState  string
-	noElapsed bool          // job reports no elapsed time (default pct*10 s)
-	gap       bool          // printer was unreachable for an hour before this tick
-	elapsed   int           // overrides the default elapsed time
-	id        int           // job id (PrusaLink), 0 for none
-	offline   time.Duration // printer was unreachable this long before this tick
-	noFile    bool          // job reports no file name
+	noElapsed bool              // job reports no elapsed time (default pct*10 s)
+	gap       bool              // printer was unreachable for an hour before this tick
+	elapsed   int               // overrides the default elapsed time
+	id        int               // job id (PrusaLink), 0 for none
+	offline   time.Duration     // printer was unreachable this long before this tick
+	noFile    bool              // job reports no file name
+	set       map[string]string // settings stored before this tick
 }
 
 type tickPlugin struct {
@@ -109,6 +110,11 @@ func runResult(t *testing.T, ticks ...tick) (rows, dur int, result string, sent 
 	tp := &tickPlugin{ticks: ticks}
 	p.printers[cfg.ID] = &polledPrinter{plugin: tp}
 	for _, tk := range tp.ticks {
+		for k, v := range tk.set {
+			if err := database.SetSetting(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if tk.gap {
 			p.printers[cfg.ID].offlineSince = time.Now().Add(-time.Hour)
 		}
@@ -145,10 +151,12 @@ func TestPrintLatchAcrossInterruptions(t *testing.T) {
 		ticks                   []tick
 		rows, starts, cps, errs int
 	}{
+		// A single Attention tick is under defaultAttentionDelay, so these runout
+		// and dialog cases send no error alert (see TestErrorAlert).
 		{"plain print", []tick{pr(5), pr(20), pr(60), {state: I}}, 1, 1, 2, 0},
-		{"runout then cancel (item 1)", []tick{pr(20), {state: A, job: true, pct: 20}, {state: I}}, 1, 1, 1, 1},
+		{"runout then cancel (item 1)", []tick{pr(20), {state: A, job: true, pct: 20}, {state: I}}, 1, 1, 1, 0},
 		{"busy then cancel (item 1)", []tick{pr(20), {state: B, job: true, pct: 20}, {state: I}}, 1, 1, 1, 0},
-		{"runout cleared (items 2, 3)", []tick{pr(20), {state: A, job: true, pct: 20}, pr(21), pr(22)}, 0, 1, 1, 1},
+		{"runout cleared (items 2, 3)", []tick{pr(20), {state: A, job: true, pct: 20}, pr(21), pr(22)}, 0, 1, 1, 0},
 		{"busy cleared (items 2, 3)", []tick{pr(20), {state: B, job: true, pct: 20}, pr(21)}, 0, 1, 1, 0},
 		{"offline blip (item 4)", []tick{pr(20), {state: O}, pr(21)}, 0, 1, 1, 0},
 		{"offline then done (item 4)", []tick{pr(20), {state: O}, {state: I}}, 1, 1, 1, 0},
@@ -159,7 +167,7 @@ func TestPrintLatchAcrossInterruptions(t *testing.T) {
 		// Review findings: elapsed missing on a dialog tick is not a new print,
 		// a new file first seen busy still sends Print started, and an error
 		// after a long outage is a new error.
-		{"dialog tick without elapsed", []tick{pr(60), {state: A, job: true, pct: 60, noElapsed: true}, pr(61)}, 0, 1, 2, 1},
+		{"dialog tick without elapsed", []tick{pr(60), {state: A, job: true, pct: 60, noElapsed: true}, pr(61)}, 0, 1, 2, 0},
 		{"printing tick without elapsed", []tick{pr(60), {state: P, job: true, pct: 61, noElapsed: true}, pr(62)}, 0, 1, 2, 0},
 		{"busy with job before start", []tick{{state: B, job: true}, pr(1)}, 0, 1, 0, 0},
 		{"new file first seen busy", []tick{pr(60), {state: O}, {state: B, job: true, pct: 1, file: "b.gcode"}, {state: P, job: true, pct: 2, file: "b.gcode"}}, 0, 2, 2, 0},
@@ -173,7 +181,7 @@ func TestPrintLatchAcrossInterruptions(t *testing.T) {
 		{"printing tick without job before start", []tick{{state: P}, pr(5)}, 0, 1, 0, 0},
 		{"first seen paused then resumed", []tick{{state: models.StatePaused, job: true, pct: 1}, pr(2)}, 0, 1, 0, 0},
 		{"first seen paused then cancelled", []tick{{state: models.StatePaused, job: true, pct: 5}, {state: I}}, 1, 0, 0, 0},
-		{"new file under dialog then cancelled", []tick{pr(60), {state: O}, {state: A, job: true, pct: 1, file: "b.gcode"}, {state: I}}, 0, 1, 2, 1},
+		{"new file under dialog then cancelled", []tick{pr(60), {state: O}, {state: A, job: true, pct: 1, file: "b.gcode"}, {state: I}}, 0, 1, 2, 0},
 		{"same job id, elapsed reset", []tick{{state: P, job: true, pct: 60, id: 7}, {state: O}, {state: P, job: true, pct: 61, id: 7, elapsed: 5}}, 0, 1, 2, 0},
 		{"new job id, same file", []tick{{state: P, job: true, pct: 60, id: 7}, {state: O}, {state: P, job: true, pct: 70, id: 8}}, 0, 2, 4, 0},
 	}
@@ -312,5 +320,19 @@ func TestFirstPollIdleWithOldJob(t *testing.T) {
 		tick{state: P, job: true, pct: 20}, tick{state: P, job: true, pct: 60})
 	if count(sent, "Print checkpoint") != 2 || count(sent, "Print started") != 1 {
 		t.Errorf("sent=%q; want 1 start, 2 checkpoints", sent)
+	}
+}
+
+// The stored notify_attention_delay_seconds reaches the alert: with 0, one
+// Attention tick alerts; with the default it does not.
+func TestAttentionDelaySetting(t *testing.T) {
+	A := models.StateAttention
+	_, _, sent := runTicks(t, tick{state: A, set: map[string]string{"notify_attention_delay_seconds": "0"}})
+	if count(sent, ": error") != 1 {
+		t.Errorf("delay 0: sent=%q, want one error alert", sent)
+	}
+	_, _, sent = runTicks(t, tick{state: A})
+	if count(sent, ": error") != 0 {
+		t.Errorf("default delay: sent=%q, want none", sent)
 	}
 }

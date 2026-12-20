@@ -66,6 +66,56 @@ type polledPrinter struct {
 	// is when the current run of Offline ticks began (zero when answering).
 	lastOnline   models.PrinterState
 	offlineSince time.Time
+
+	// attentionSince is when the current Attention streak began (zero when
+	// none); attentionSent marks it alerted. See errorAlert.
+	attentionSince time.Time
+	attentionSent  bool
+}
+
+// defaultAttentionDelay is how long Attention must last before it alerts
+// unless notify_attention_delay_seconds says otherwise: the Core One
+// reports ATTENTION for a moment while it boots and takes a file from
+// upload-and-print, which is not worth a notification.
+const defaultAttentionDelay = 30 * time.Second
+
+// attentionDelay reads notify_attention_delay_seconds (0 = alert at once).
+func (p *Poller) attentionDelay() time.Duration {
+	return time.Duration(p.notifySettingNumber("notify_attention_delay_seconds", defaultAttentionDelay.Seconds()) * float64(time.Second))
+}
+
+// errorAlert says whether this tick should send the Error/Attention alert.
+// prev is the last answering state before it (see advance). Error alerts at
+// once; Attention only once it has lasted delay (with delay > 0, on a
+// later tick than the one that saw it start), once per streak. A short
+// offline run leaves a streak running; offlineFor (see advance) longer than
+// delay restarts it, since nothing says Attention lasted through it.
+// Caller holds Poller.mu.
+func (pp *polledPrinter) errorAlert(prev models.PrinterState, status *models.PrinterStatus, now time.Time, offlineFor, delay time.Duration) bool {
+	switch status.State {
+	case models.StateOffline:
+		return false
+	case models.StateError:
+		// An Attention streak still inside its delay sent nothing, so the
+		// Error it turns into is news.
+		sent := pp.attentionSent
+		pp.attentionSince, pp.attentionSent = time.Time{}, false
+		return prev != models.StateError && !(prev == models.StateAttention && sent)
+	case models.StateAttention:
+		if prev != models.StateAttention || pp.attentionSince.IsZero() || offlineFor > delay {
+			// New streak; coming from Error it was already alerted.
+			pp.attentionSince = now
+			pp.attentionSent = prev == models.StateError
+		}
+		if pp.attentionSent || now.Sub(pp.attentionSince) < delay {
+			return false
+		}
+		pp.attentionSent = true
+		return true
+	default:
+		pp.attentionSince, pp.attentionSent = time.Time{}, false
+		return false
+	}
 }
 
 // maxOfflineGap caps how long a printer can be unreachable mid-print and
@@ -1197,6 +1247,10 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 		slog.Debug("poll: plug state", "printer", id, "plug", ps.ID, "on", ps.On, "source", ps.Source)
 	}
 
+	var delay time.Duration
+	if status.State == models.StateAttention {
+		delay = p.attentionDelay()
+	}
 	p.mu.Lock()
 	// A poll that outlived its printer (removed, or replaced by an edit)
 	// must not resurrect a cache entry nothing will ever update.
@@ -1207,7 +1261,15 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 	}
 	prev := p.cache[id]
 	p.cache[id] = status
-	histPrevState, offlineFor := pp.advance(status, time.Now())
+	now := time.Now()
+	histPrevState, offlineFor := pp.advance(status, now)
+	// Last answering state, so error -> offline -> error is not a new error
+	// - unless the printer was gone long enough (power cycle) to make it one.
+	errPrev := histPrevState
+	if offlineFor > maxOfflineGap {
+		errPrev = models.StateOffline
+	}
+	sendErr := pp.errorAlert(errPrev, status, now, offlineFor, delay)
 	resuming := !pp.settled
 	// Printing/paused without job data says nothing yet; any other
 	// answering tick does.
@@ -1272,13 +1334,9 @@ func (p *Poller) poll(ctx context.Context, id int64, pl plugin.PrinterPlugin) {
 		p.checkCheckpoints(ctx, id, status)
 		p.checkPrintStartNotify(ctx, id, announced, status)
 	}
-	// Last answering state, so error -> offline -> error is not a new error
-	// - unless the printer was gone long enough (power cycle) to make it one.
-	errPrev := histPrevState
-	if offlineFor > maxOfflineGap {
-		errPrev = prevState
+	if sendErr {
+		p.checkErrorNotify(ctx, id, status)
 	}
-	p.checkErrorNotify(ctx, id, errPrev, status)
 
 	p.broadcast(id, status)
 	p.publishMQTTState(ctx, id, prevState, status)
@@ -1482,7 +1540,7 @@ func (p *Poller) notifySettingBool(key string) bool {
 	return err == nil && v == "1"
 }
 
-func (p *Poller) notifySettingPercent(key string, def float64) float64 {
+func (p *Poller) notifySettingNumber(key string, def float64) float64 {
 	v, err := p.db.GetSetting(key)
 	if err != nil || v == "" {
 		return def
@@ -1506,8 +1564,8 @@ func (p *Poller) seedPrintingState(id int64, status *models.PrinterStatus) {
 		return
 	}
 	progress := status.Job.Progress
-	c1 := progress >= p.notifySettingPercent("notify_checkpoint1_percent", 5)
-	c2 := progress >= p.notifySettingPercent("notify_checkpoint2_percent", 50)
+	c1 := progress >= p.notifySettingNumber("notify_checkpoint1_percent", 5)
+	c2 := progress >= p.notifySettingNumber("notify_checkpoint2_percent", 50)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1534,7 +1592,7 @@ func (p *Poller) checkCheckpoints(ctx context.Context, id int64, status *models.
 	var pct1, pct2 float64
 	if status.State == models.StatePrinting && status.Job != nil {
 		en1, en2 = p.notifySettingBool("notify_checkpoint1_enabled"), p.notifySettingBool("notify_checkpoint2_enabled")
-		pct1, pct2 = p.notifySettingPercent("notify_checkpoint1_percent", 5), p.notifySettingPercent("notify_checkpoint2_percent", 50)
+		pct1, pct2 = p.notifySettingNumber("notify_checkpoint1_percent", 5), p.notifySettingNumber("notify_checkpoint2_percent", 50)
 	}
 
 	p.mu.Lock()
@@ -1629,15 +1687,10 @@ func FormatDuration(secs int) string {
 	return fmt.Sprintf("%dm", m)
 }
 
-// checkErrorNotify fires the Error/Attention notification on the
-// transition edge only - independent of trackPrintHistory's printing->done
+// checkErrorNotify sends the Error/Attention notification; poll decides
+// when (see polledPrinter.errorAlert) - independent of trackPrintHistory's printing->done
 // logic, since a thermal-runaway cutoff while idle should still notify.
-func (p *Poller) checkErrorNotify(ctx context.Context, id int64, prevState models.PrinterState, status *models.PrinterStatus) {
-	wasError := prevState == models.StateError || prevState == models.StateAttention
-	isError := status.State == models.StateError || status.State == models.StateAttention
-	if wasError || !isError {
-		return
-	}
+func (p *Poller) checkErrorNotify(ctx context.Context, id int64, status *models.PrinterStatus) {
 	if !p.notifySettingBool("notify_on_error") {
 		return
 	}
