@@ -5,8 +5,8 @@ go 1.27.0
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/mattn/go-sqlite3 v1.14.55
-	golang.org/x/crypto v0.61.0
-	golang.org/x/net v0.64.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/net v0.65.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
